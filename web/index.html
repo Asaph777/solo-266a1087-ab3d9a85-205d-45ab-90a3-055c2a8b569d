@@ -111,6 +111,22 @@
   </section>
 
   <section class="card wide">
+    <h2>③′ 批量查件（NDJSON 流式，最多 4 笔在途/待写）</h2>
+    <div class="row">
+      <textarea id="ndTextarea" rows="5" style="flex:1;min-width:260px"
+        placeholder="粘贴单号，每行一个（也可用空格/逗号分隔）：&#10;PKG-A001&#10;PKG-A002"></textarea>
+    </div>
+    <div class="row">
+      <button class="btn-primary" id="btnNdBatch">批量查询（逐行返回）</button>
+      <button class="btn-danger" id="btnNdStop" disabled>停止接收</button>
+      <span class="hint" id="ndStats">未开始</span>
+    </div>
+    <div class="hint">每完成一笔网关即回一行；单笔失败也会回一行（ok=false），其他单号照常查询。
+      停止接收会断开连接，网关不再派发新单号，已开查的仍会跑完并完成灰度登记。</div>
+    <pre class="out" id="ndOut" style="max-height:320px">尚未发起批量查询…</pre>
+  </section>
+
+  <section class="card wide">
     <h2>④ 切流状态与逐笔答复版本</h2>
     <div class="table-wrap">
       <table>
@@ -258,6 +274,89 @@ $('btnBatch').onclick = async () => {
 
 setInterval(() => { if ($('autoRefresh').checked) refresh(); }, 2000);
 refresh();
+
+// ---------------- 批量查件（NDJSON 流式） ----------------
+let ndAbort = null;
+
+function splitTrackingNos(raw) {
+  // 支持换行/逗号/空白分隔；空串过滤交给服务端也会回失败行
+  return raw.split(/[\n,，\s]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function renderNdLine(line) {
+  const base = `[${line.seq}] ${line.tracking_no}`;
+  if (!line.ok) return `${base} ❌ 失败：${line.error}`;
+  const r = line.result;
+  const fb = r.fallback ? ' ⚠️回落旧版' : '';
+  return `${base} ✅ 首选=${r.target} 答复=${r.answered_by}${fb} 轮次=${r.round_id ?? '-'} 耗时=${r.elapsed_ms}ms`;
+}
+
+$('btnNdBatch').onclick = async () => {
+  const nos = splitTrackingNos($('ndTextarea').value);
+  if (!nos.length) { alert('请先粘贴至少一个单号'); return; }
+
+  $('btnNdBatch').disabled = true;
+  $('btnNdStop').disabled = false;
+  $('ndOut').textContent = `批量发起 ${nos.length} 笔，等待逐行返回…\n`;
+  $('ndStats').textContent = `共 ${nos.length} 笔，已收到 0 笔`;
+  ndAbort = new AbortController();
+  const t0 = performance.now();
+  let got = 0, okCount = 0, errCount = 0;
+
+  try {
+    const resp = await fetch('/track/batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ tracking_nos: nos }),
+      signal: ndAbort.signal,
+    });
+    if (!resp.ok || !resp.body) {
+      throw new Error(`${resp.status} ${await resp.text()}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf('\n')) >= 0) {
+        const rawLine = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!rawLine) continue;
+        let line;
+        try { line = JSON.parse(rawLine); }
+        catch (e) { $('ndOut').textContent += `（无法解析的行：${rawLine}）\n`; continue; }
+        got++;
+        if (line.ok) okCount++; else errCount++;
+        $('ndOut').textContent += renderNdLine(line) + '\n';
+        $('ndOut').scrollTop = $('ndOut').scrollHeight;
+        $('ndStats').textContent =
+          `共 ${nos.length} 笔，已收到 ${got} 笔（成功 ${okCount} / 失败 ${errCount}）`;
+      }
+    }
+    const wall = Math.round(performance.now() - t0);
+    $('ndOut').textContent += `—— 全部接收完成，墙钟 ${wall}ms ——\n`;
+    $('ndStats').textContent += `，墙钟 ${wall}ms`;
+  } catch (e) {
+    if (ndAbort && ndAbort.signal.aborted) {
+      $('ndOut').textContent +=
+        `—— 已停止接收（已收到 ${got}/${nos.length} 笔）；网关将停止派发，已开查的照常结束 ——\n`;
+    } else {
+      $('ndOut').textContent += `请求异常：${String(e)}\n`;
+    }
+  } finally {
+    ndAbort = null;
+    $('btnNdBatch').disabled = false;
+    $('btnNdStop').disabled = true;
+    refresh();
+  }
+};
+
+$('btnNdStop').onclick = () => {
+  if (ndAbort) ndAbort.abort();
+};
 </script>
 </body>
 </html>
