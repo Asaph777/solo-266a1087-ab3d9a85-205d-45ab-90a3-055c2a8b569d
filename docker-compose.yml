@@ -1,0 +1,45 @@
+services:
+  v1:
+    build: .
+    image: parcel-gray:latest
+    command: uvicorn services.v1.app:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8001:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  v2:
+    build: .
+    image: parcel-gray:latest
+    command: uvicorn services.v2.app:app --host 0.0.0.0 --port 8000
+    ports:
+      - "8002:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 10
+
+  gateway:
+    build: .
+    image: parcel-gray:latest
+    command: uvicorn gateway.app:app --host 0.0.0.0 --port 8000
+    environment:
+      V1_BASE: http://v1:8000
+      V2_BASE: http://v2:8000
+      GATEWAY_V2_TIMEOUT: "2.0"
+    ports:
+      - "8000:8000"
+    depends_on:
+      v1:
+        condition: service_healthy
+      v2:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 3s
+      timeout: 2s
+      retries: 10

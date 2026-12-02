@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>包裹轨迹灰度网关控制台</title>
+<style>
+  :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#e2e8f0; --muted:#94a3b8;
+          --green:#22c55e; --red:#ef4444; --amber:#f59e0b; --blue:#38bdf8; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+         background:var(--bg); color:var(--txt); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex;
+           align-items:center; gap:16px; flex-wrap:wrap; }
+  header h1 { font-size:18px; margin:0; }
+  .badge { padding:3px 10px; border-radius:999px; font-size:13px; font-weight:600; }
+  .badge.idle,.badge.stopped { background:#475569; }
+  .badge.trial_running { background:var(--amber); color:#1f2937; }
+  .badge.switched { background:var(--green); color:#052e16; }
+  main { padding:20px 24px; display:grid; gap:16px;
+         grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { font-size:15px; margin:0 0 12px; color:var(--muted); font-weight:600; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:10px; }
+  button { border:0; border-radius:8px; padding:8px 14px; font-size:14px; cursor:pointer;
+           color:#0f172a; font-weight:600; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .btn-primary { background:var(--blue); }
+  .btn-danger { background:var(--red); color:#fff; }
+  .btn-gray { background:#64748b; color:#fff; }
+  .btn-green { background:var(--green); }
+  input, select { background:#0f172a; border:1px solid var(--line); color:var(--txt);
+                  border-radius:8px; padding:8px; font-size:14px; }
+  input[type=number] { width:90px; }
+  .kv { display:grid; grid-template-columns: auto 1fr; gap:6px 14px; font-size:14px; }
+  .kv .k { color:var(--muted); }
+  .progress { height:10px; background:#0f172a; border-radius:999px; overflow:hidden; margin:8px 0; }
+  .progress > i { display:block; height:100%; background:var(--blue); transition:width .3s; }
+  table { width:100%; border-collapse:collapse; font-size:12.5px; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:600; }
+  .tag { padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+  .tag.v2 { background:rgba(34,197,94,.18); color:var(--green); }
+  .tag.v1 { background:rgba(148,163,184,.18); color:var(--muted); }
+  .tag.fallback { background:rgba(239,68,68,.18); color:var(--red); }
+  .tag.old_direct { background:rgba(56,189,248,.15); color:var(--blue); }
+  .tag.success { background:rgba(34,197,94,.18); color:var(--green); }
+  .tag.stale { background:rgba(245,158,11,.2); color:var(--amber); }
+  .wide { grid-column: 1 / -1; }
+  .table-wrap { max-height:340px; overflow:auto; }
+  .event { font-size:13px; padding:5px 0; border-bottom:1px dashed var(--line); }
+  .event .t { color:var(--muted); margin-right:8px; }
+  .event.auto_stop,.event.stop { color:var(--red); }
+  .event.switch { color:var(--green); }
+  .event.stale { color:var(--amber); }
+  pre.out { background:#0f172a; border:1px solid var(--line); border-radius:8px; padding:10px;
+            font-size:12px; max-height:220px; overflow:auto; white-space:pre-wrap; margin:0; }
+  .hint { color:var(--muted); font-size:12px; margin:4px 0 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>📦 包裹轨迹 · 灰度网关控制台</h1>
+  <span id="modeBadge" class="badge idle">加载中…</span>
+  <span class="hint" style="margin:0">每 2 秒自动刷新状态</span>
+  <label class="hint" style="margin:0"><input type="checkbox" id="autoRefresh" checked /> 自动刷新</label>
+</header>
+
+<main>
+  <section class="card">
+    <h2>① 试跑控制</h2>
+    <div class="row">
+      <button class="btn-primary" id="btnStart">开启试跑（新轮）</button>
+      <button class="btn-danger" id="btnStop">停止 / 撤回</button>
+    </div>
+    <div class="kv" id="roundInfo"></div>
+    <div class="progress"><i id="quotaBar" style="width:0%"></i></div>
+    <div class="hint">规则：每轮最多 20 笔交新版；2 次失败立即停止；收齐 20 笔且失败 &lt; 2 次则全量切换。</div>
+  </section>
+
+  <section class="card">
+    <h2>② 新版故障注入（v2 样例服务）</h2>
+    <div class="row">
+      <select id="simMode">
+        <option value="normal">normal 正常</option>
+        <option value="error">error 直接报错 500</option>
+        <option value="slow">slow 延迟（配合延迟秒数，模拟超时）</option>
+        <option value="flaky">flaky 按概率报错</option>
+      </select>
+      <input type="number" id="simDelay" value="3" min="0" step="0.5" title="slow 延迟秒数（网关超时 2s）" />
+      <input type="number" id="simRate" value="0.5" min="0" max="1" step="0.1" title="flaky 报错概率" />
+    </div>
+    <div class="row">
+      <button class="btn-gray" id="btnApplySim">应用注入</button>
+      <button class="btn-green" id="btnResetSim">恢复正常</button>
+    </div>
+    <div class="hint" id="simHint">当前注入：-</div>
+  </section>
+
+  <section class="card">
+    <h2>③ 并发查件</h2>
+    <div class="row">
+      <label>单号前缀 <input type="text" id="tnPrefix" value="PKG" style="width:90px" /></label>
+      <label>并发笔数 <input type="number" id="batchN" value="20" min="1" max="100" /></label>
+    </div>
+    <div class="row">
+      <button class="btn-primary" id="btnBatch">并发查询</button>
+      <button class="btn-gray" id="btnOne">单笔查询</button>
+    </div>
+    <pre class="out" id="batchOut">尚未发起查询…</pre>
+  </section>
+
+  <section class="card wide">
+    <h2>④ 切流状态与逐笔答复版本</h2>
+    <div class="table-wrap">
+      <table>
+        <thead><tr>
+          <th>#</th><th>时间</th><th>轮次</th><th>单号</th><th>首选</th>
+          <th>实际答复</th><th>结果</th><th>HTTP</th><th>耗时ms</th><th>明细</th>
+        </tr></thead>
+        <tbody id="queryTbody"></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card wide">
+    <h2>⑤ 事件流</h2>
+    <div id="eventList"></div>
+  </section>
+</main>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtTime = (ts) => new Date(ts * 1000).toLocaleTimeString('zh-CN', { hour12:false });
+
+async function api(path, opts) {
+  const resp = await fetch(path, opts);
+  if (!resp.ok) {
+    const txt = await resp.text();
+    throw new Error(`${resp.status} ${txt}`);
+  }
+  return resp.json();
+}
+
+function render(snap) {
+  const mode = snap.mode;
+  const badge = $('modeBadge');
+  badge.textContent = ({
+    idle:'未开始 · 全量旧版', trial_running:'试跑中',
+    switched:'已全量切换新版', stopped:'已停止 · 全量旧版'
+  })[mode] || mode;
+  badge.className = `badge ${mode}`;
+
+  const r = snap.round;
+  if (!r) {
+    $('roundInfo').innerHTML = '<span class="k">状态</span><span>无试跑轮次，全部走旧版</span>';
+    $('quotaBar').style.width = '0%';
+  } else {
+    $('roundInfo').innerHTML = `
+      <span class="k">轮次</span><span>#${r.round_id}</span>
+      <span class="k">已派新版</span><span>${r.dispatched} / ${r.quota}</span>
+      <span class="k">已收结果</span><span>${r.collected} / ${r.quota}</span>
+      <span class="k">成功</span><span style="color:var(--green)">${r.successes}</span>
+      <span class="k">失败</span><span style="color:${r.failures ? 'var(--red)' : 'var(--muted)'}">${r.failures} / ${r.failure_limit}</span>
+      <span class="k">结束原因</span><span>${r.end_reason ?? '-'}</span>`;
+    $('quotaBar').style.width = `${(r.collected / r.quota) * 100}%`;
+  }
+
+  $('queryTbody').innerHTML = (snap.recent_queries || []).map(q => {
+    const stale = q.detail.startsWith('stale_round_ignored');
+    const resClass = stale ? 'stale' : q.outcome;
+    const resText = stale ? '旧轮迟到(忽略)' : ({success:'新版成功', fallback:'回落旧版(计失败)', old_direct:'直接旧版'})[q.outcome];
+    return `<tr>
+      <td>${q.seq}</td><td>${fmtTime(q.at)}</td><td>${q.round_id ?? '-'}</td>
+      <td>${q.tracking_no}</td>
+      <td><span class="tag ${q.target}">${q.target}</span></td>
+      <td><span class="tag ${q.answered_by}">${q.answered_by}</span>${q.fallback ? ' <span class="tag fallback">fallback</span>' : ''}</td>
+      <td><span class="tag ${resClass}">${resText}</span></td>
+      <td>${q.http_status}</td><td>${q.elapsed_ms}</td><td>${q.detail}</td>
+    </tr>`;
+  }).join('');
+
+  $('eventList').innerHTML = (snap.events || []).map(e =>
+    `<div class="event ${e.kind}"><span class="t">${fmtTime(e.at)}</span><b>[${e.kind}]</b> ${e.message}</div>`
+  ).join('') || '<div class="hint">暂无事件</div>';
+}
+
+async function refresh() {
+  try {
+    const [snap, sim] = await Promise.all([api('/api/status'), api('/api/simulate')]);
+    render(snap);
+    $('simHint').textContent = `当前注入：mode=${sim.mode}, delay=${sim.delay}s, error_rate=${sim.error_rate}`;
+  } catch (e) {
+    $('modeBadge').textContent = '网关不可达: ' + e.message;
+  }
+}
+
+$('btnStart').onclick = async () => { await api('/api/trial/start', { method:'POST' }); refresh(); };
+$('btnStop').onclick = async () => {
+  try { await api('/api/trial/stop', { method:'POST' }); } catch(e) { alert(e.message); }
+  refresh();
+};
+$('btnApplySim').onclick = async () => {
+  await api('/api/simulate', {
+    method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({
+      mode: $('simMode').value,
+      delay: parseFloat($('simDelay').value),
+      error_rate: parseFloat($('simRate').value)
+    })
+  });
+  refresh();
+};
+$('btnResetSim').onclick = async () => { await api('/api/simulate/reset', { method:'POST' }); refresh(); };
+
+async function queryOne(tn) {
+  const t0 = performance.now();
+  try {
+    const r = await fetch(`/track?tracking_no=${encodeURIComponent(tn)}`).then(x => x.json());
+    return { tracking_no: tn, ok:true, answered_by:r.answered_by, target:r.target,
+             fallback:r.fallback, round_id:r.round_id, elapsed_ms:r.elapsed_ms,
+             wall_ms: Math.round(performance.now() - t0) };
+  } catch (e) {
+    return { tracking_no: tn, ok:false, error:String(e), wall_ms: Math.round(performance.now() - t0) };
+  }
+}
+
+$('btnOne').onclick = async () => {
+  const tn = `${$('tnPrefix').value}-${Date.now()}`;
+  $('batchOut').textContent = '查询中…';
+  const r = await queryOne(tn);
+  $('batchOut').textContent = JSON.stringify(r, null, 2);
+  refresh();
+};
+
+$('btnBatch').onclick = async () => {
+  const n = parseInt($('batchN').value, 10);
+  const prefix = $('tnPrefix').value;
+  const stamp = Date.now();
+  const tns = Array.from({ length:n }, (_, i) => `${prefix}-${stamp}-${i + 1}`);
+  $('batchOut').textContent = `并发发起 ${n} 笔查询…`;
+  const t0 = performance.now();
+  const results = await Promise.all(tns.map(queryOne));
+  const wall = Math.round(performance.now() - t0);
+  const byVer = {};
+  let fallbacks = 0;
+  for (const r of results) {
+    const k = r.answered_by || 'error';
+    byVer[k] = (byVer[k] || 0) + 1;
+    if (r.fallback) fallbacks++;
+  }
+  $('batchOut').textContent =
+    `批次 ${stamp}：共 ${n} 笔，并发墙钟 ${wall}ms\n` +
+    `实际答复版本分布：${JSON.stringify(byVer)}\n回落笔数（计失败）：${fallbacks}\n\n` +
+    results.map(r => JSON.stringify(r)).join('\n');
+  refresh();
+};
+
+setInterval(() => { if ($('autoRefresh').checked) refresh(); }, 2000);
+refresh();
+</script>
+</body>
+</html>
